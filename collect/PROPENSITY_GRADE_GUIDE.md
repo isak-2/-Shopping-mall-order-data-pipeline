@@ -97,9 +97,36 @@ for user, score in all_buyers:
     print(f"{user['name']}: {score:.1f}점")
 ```
 
-## 2. 등급 갱신 시스템 (`apps/batch/grade_updater.py`)
+## 2. 고객 상태 갱신 시스템 (`apps/batch/status_updater.py`)
 
-### 등급 기준 (6개월 누적, AND 조건)
+status_updater는 10분마다 **3가지 작업**을 순서대로 수행합니다:
+
+```
+10분 주기 실행:
+  1. 로그인 추적 반영 (Redis Set → DB)
+  2. 등급 갱신 (6개월 누적 기준)
+  3. 휴면 상태 전환 (ACTIVE ↔ DORMANT)
+```
+
+### 2-1. 로그인 추적 (Redis Set 방식)
+
+캐시 적재(로그인)된 고객을 추적하여 `last_login_at`을 갱신합니다:
+
+```
+cache_worker (50초마다)              status_updater (10분마다)
+┌─────────────────────┐              ┌─────────────────────┐
+│ 1000명 캐시 적재 후  │   SADD      │ SMEMBERS로 전체 조회 │
+│ Redis Set에 기록    │──────────▶ │ Bulk UPDATE DB 반영  │
+│ (login:tracked_users)│              │ Set DELETE 초기화    │
+└─────────────────────┘              └─────────────────────┘
+```
+
+- `cache_worker`가 50초마다 캐시 적재 시 `SADD login:tracked_users {user_id}` 기록
+- `status_updater`가 10분마다 `SMEMBERS`로 전체 user_id 조회
+- Bulk `UPDATE users SET last_login_at = NOW(), status = 'ACTIVE'`
+- Set `DELETE`로 초기화 → 누락 없이 모든 로그인 고객 반영
+
+### 2-2. 등급 기준 (6개월 누적, AND 조건)
 
 | 등급 | 누적 금액 | 주문 횟수 | 비고 |
 |------|----------|----------|------|
@@ -112,52 +139,82 @@ for user, score in all_buyers:
 - 높은 등급부터 순서대로 확인 (VIP → GOLD → SILVER → BRONZE)
 - **느슨한 강등**: 한 번에 1단계씩만 (VIP→GOLD→SILVER→BRONZE)
 
+### 2-3. 휴면 상태 전환 (고객 라이프사이클)
+
+모든 고객은 **DORMANT(휴면)** 상태에서 시작하여 활동에 따라 상태가 전환됩니다:
+
+```
+[신규 가입]
+    │
+    ▼
+DORMANT ──── 주문 발생 ────▶ ACTIVE
+(휴면)  ◀── 캐시 적재 ─────  (활성)
+    ▲       (로그인)           │
+    │                          │
+    └── 6개월간 로그인+주문 ──┘
+         없으면 DORMANT
+```
+
+| 전환 | 조건 | 처리 위치 |
+|------|------|----------|
+| DORMANT → ACTIVE | 주문 발생 | `order_consumer.py` (즉시) |
+| DORMANT → ACTIVE | 캐시 적재 (로그인) | `status_updater.py` (10분 배치) |
+| ACTIVE → DORMANT | 6개월간 로그인 없음 **AND** 주문 없음 | `status_updater.py` (10분 배치) |
+
 ### 갱신 주기
 
 | 환경 | 주기 | 실행 방법 |
 |------|------|----------|
-| **실시간 시스템** | 10분마다 | `python -m apps.batch.grade_updater` |
+| **실시간 시스템** | 10분마다 | `python -m apps.batch.status_updater` |
 | **1년치 스크립트** | 7일마다 | `generate_historical_data.py` 내부 호출 |
-| **1회 실행** | 수동 | `python -m apps.batch.grade_updater --once` |
+| **1회 실행** | 수동 | `python -m apps.batch.status_updater --once` |
 
 ### 갱신 프로세스
 
 ```
-1. 6개월간 주문 집계 (user_id별 총 금액, 주문 수)
+1. Redis Set에서 로그인 추적 데이터 반영
+   → SMEMBERS login:tracked_users → Bulk UPDATE last_login_at + status='ACTIVE'
+
+2. 6개월간 주문 집계 (user_id별 총 금액, 주문 수)
    → WHERE created_at >= 6개월전 AND status = 'Success'
 
-2. 전체 유저 조회
-
-3. 각 유저별 새 등급 결정
+3. 전체 유저 조회 → 각 유저별 새 등급 결정
    → determine_grade(total_amount, order_count)
 
 4. 등급 변경 (승급/강등/유지 통계)
 
-5. DB 커밋
+5. 휴면 상태 전환 (ACTIVE ↔ DORMANT)
+   → 6개월간 로그인+주문 없으면 DORMANT
+   → 6개월 이내 로그인 또는 주문 있으면 ACTIVE
+
+6. DB 커밋
 ```
 
 ### 실행 방법
 
 ```bash
 # 10분 주기로 지속 실행 (기본)
-python -m apps.batch.grade_updater
+python -m apps.batch.status_updater
 
 # 1회만 실행 후 종료
-python -m apps.batch.grade_updater --once
+python -m apps.batch.status_updater --once
 
 # 커스텀 간격 (300초 = 5분)
-python -m apps.batch.grade_updater --interval 300
+python -m apps.batch.status_updater --interval 300
 ```
 
 ### 로그 출력 예시
 
 ```
 ╔════════════════════════════════════════════════════════════╗
-║          고객 등급 갱신 배치 워커 (10분 주기)               ║
+║      고객 상태 갱신 배치 워커 (등급 + 휴면, 10분 주기)       ║
 ╚════════════════════════════════════════════════════════════╝
 
-2025-01-15 14:00:00 - 등급 갱신 #1 완료 - 총 44,583명 | 승급 1,234명 | 강등 567명 | 유지 42,782명
+2025-01-15 14:00:00 - 로그인 반영 완료: 856명 (추적 1000명)
+2025-01-15 14:00:01 - 등급 갱신 #1 완료 - 총 44,583명 | 승급 1,234명 | 강등 567명 | 유지 42,782명
   등급 분포: VIP 89명 | GOLD 456명 | SILVER 2,345명 | BRONZE 41,693명
+2025-01-15 14:00:01 - 상태 갱신 완료 - 휴면 전환 123명 | 활성 복귀 45명
+  상태 분포: ACTIVE 8,234명 | DORMANT 36,349명
 ```
 
 ## 3. 등급과 구매 성향의 상호작용
@@ -185,15 +242,17 @@ BRONZE(10점) → 주문 증가 → SILVER(15점) → 더 많은 주문 → GOLD
 | `calculate_propensity(user, hour)` | 최종 성향 점수 | user: Dict, hour: int |
 | `select_top_buyers(users, top_n, hour)` | 상위 N명 선택 | users: List, top_n: int |
 
-### grade_updater.py
+### status_updater.py
 
 | 함수/클래스 | 설명 | 파라미터 |
 |------------|------|---------|
 | `determine_grade(total_amount, order_count)` | 등급 결정 | 금액, 횟수 |
 | `update_all_grades(db, reference_date)` | 전체 등급 갱신 | DB 세션, 기준일 |
-| `GradeUpdaterWorker(interval)` | 배치 워커 | 간격 (초) |
-| `GradeUpdaterWorker.start()` | 무한 루프 시작 | - |
-| `GradeUpdaterWorker.run_once()` | 1회 실행 | - |
+| `update_all_statuses(db, reference_date)` | 전체 휴면 상태 전환 | DB 세션, 기준일 |
+| `update_login_from_redis(db)` | Redis Set에서 로그인 추적 반영 | DB 세션 |
+| `StatusUpdaterWorker(interval)` | 배치 워커 (등급+휴면+로그인) | 간격 (초) |
+| `StatusUpdaterWorker.start()` | 무한 루프 시작 | - |
+| `StatusUpdaterWorker.run_once()` | 1회 실행 (로그인→등급→휴면) | - |
 
 ## 5. 커스터마이징
 
@@ -221,7 +280,7 @@ LIFE_EVENT_MULTIPLIERS = [1.0, 1.5, 3.0]  # 배수
 
 ### 등급 기준 조정
 
-`apps/batch/grade_updater.py`에서 상수를 수정합니다:
+`apps/batch/status_updater.py`에서 상수를 수정합니다:
 
 ```python
 GRADE_CRITERIA = {
@@ -242,7 +301,8 @@ REFRESH_INTERVAL = 600
 | 파일 | 설명 |
 |------|------|
 | `collect/purchase_propensity.py` | 구매 성향 점수 시스템 |
-| `apps/batch/grade_updater.py` | 고객 등급 갱신 배치 |
+| `apps/batch/status_updater.py` | 고객 상태 갱신 (로그인+등급+휴면) |
+| `cache/cache_worker.py` | 캐시 적재 + 로그인 추적 (Redis Set SADD) |
 | `apps/seeders/realtime_generator.py` | 성향 기반 주문 생성 (실시간) |
 | `scripts/generate_historical_data.py` | 성향 + 등급 적용 (1년치) |
 | `cache/cache_worker.py` | 고객/상품 캐싱 (분리 적재) |

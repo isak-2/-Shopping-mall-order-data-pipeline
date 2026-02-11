@@ -11,7 +11,7 @@ if project_root not in sys.path:
 
 import logging
 from kafka.consumer import KafkaConsumerBase
-from kafka.config import KAFKA_TOPIC_ORDERS
+from kafka.config import KAFKA_TOPIC_ORDERS, KAFKA_TOPIC_ORDERS_DLQ
 from sqlalchemy import func
 from database import crud, database, models
 
@@ -50,13 +50,14 @@ class OrderConsumer:
                 db_order = models.Order(**order_data)
                 self.db.add(db_order)
 
-                # 3. User.last_ordered_at 갱신 - atomic (캐시 600+400 분리에 필요)
+                # 3. User.last_ordered_at 갱신 + DORMANT → ACTIVE 전환
                 user_id = order_data.get('user_id')
                 if user_id:
                     self.db.query(models.User).filter(
                         models.User.user_id == user_id
                     ).update({
-                        models.User.last_ordered_at: db_order.created_at
+                        models.User.last_ordered_at: db_order.created_at,
+                        models.User.status: "ACTIVE",
                     })
 
                 # 4. Product.order_count 갱신 - atomic (캐시 700+300 분리에 필요)
@@ -81,12 +82,14 @@ class OrderConsumer:
                 self.db.rollback()
                 raise
 
-        # 카프카 컨슈머 생성
+        # 카프카 컨슈머 생성 (DLQ 지원)
         self.consumer = KafkaConsumerBase(
             group_id="orders_group",
             topics=[KAFKA_TOPIC_ORDERS],
             message_handler=handle_order_message,
-            consumer_id=self.consumer_id
+            consumer_id=self.consumer_id,
+            dlq_topic=KAFKA_TOPIC_ORDERS_DLQ,
+            max_retries=3,
         )
 
     def start(self):

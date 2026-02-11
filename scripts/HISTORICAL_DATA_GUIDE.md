@@ -70,10 +70,20 @@
 
 - **느슨한 강등**: 한 번에 1단계씩만 (VIP→GOLD→SILVER→BRONZE)
 
-### 4. DB 추적 데이터 반영
+### 4. 고객 상태 전환 (DORMANT → ACTIVE)
+
+모든 고객은 초기 **DORMANT(휴면)** 상태에서 시작합니다. 주문이 발생하면 해당 고객을 **ACTIVE**로 전환합니다:
+
+```
+주문 생성 시: user.status = 'ACTIVE' (user_lookup dict로 O(1) 추적)
+스크립트 종료 시: UPDATE users SET status = 'ACTIVE' WHERE user_id IN (주문한 유저들)
+```
+
+### 5. DB 추적 데이터 반영
 
 스크립트 종료 시 다음 데이터를 DB에 일괄 반영합니다:
 - `users.last_ordered_at`: 마지막 주문 시간 업데이트
+- `users.status`: 주문한 고객을 `ACTIVE`로 전환
 - `products.order_count`: 누적 판매 수 업데이트
 
 ## 실행 순서
@@ -252,7 +262,8 @@ Proceed? (y/N): y
 | 역정규화 | category, user_region, user_gender, user_age_group |
 | 캐시 풀 | 실시간 시스템과 동일한 600+400 / 700+300 분리 |
 | 구매 성향 | `purchase_propensity.py`의 성향 점수 시스템 |
-| 등급 갱신 | `grade_updater.py`의 6개월 누적 기준 (느슨한 강등) |
+| 등급 갱신 | `status_updater.py`의 6개월 누적 기준 (느슨한 강등) |
+| 상태 전환 | 주문 발생 시 DORMANT → ACTIVE 자동 전환 |
 | 장바구니 | `order_generator.py`의 장바구니 크기 분포 (1~10개) |
 | 컨테이너 관리 | 실행 시 충돌 컨테이너 자동 중지/종료 후 재시작 |
 
@@ -270,8 +281,8 @@ order.user_age_group = f"{user.age // 10 * 10}대"
 스크립트 종료 시 다음 데이터가 DB에 일괄 반영됩니다:
 
 ```python
-# 유저: 마지막 주문 시간 업데이트
-UPDATE users SET last_ordered_at = ? WHERE user_id = ?
+# 유저: 마지막 주문 시간 + ACTIVE 상태 업데이트
+UPDATE users SET last_ordered_at = ?, status = 'ACTIVE' WHERE user_id = ?
 
 # 상품: 누적 판매 수 업데이트
 UPDATE products SET order_count = ? WHERE product_id = ?
@@ -365,5 +376,5 @@ WHERE created_at >= '2025-01-01' AND created_at < '2026-01-01';
 | `collect/scenario_engine.py` | 20가지 시나리오 정의 |
 | `collect/order_generator.py` | 주문 생성 로직 |
 | `collect/purchase_propensity.py` | 구매 성향 점수 시스템 |
-| `apps/batch/grade_updater.py` | 고객 등급 갱신 |
+| `apps/batch/status_updater.py` | 고객 등급 갱신 |
 | `database/models.py` | 테이블 스키마 |

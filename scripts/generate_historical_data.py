@@ -46,7 +46,7 @@ from collect.scenario_engine import (
 )
 from collect.order_generator import OrderGenerator
 from collect.purchase_propensity import calculate_propensity
-from apps.batch.grade_updater import update_all_grades
+from apps.batch.status_updater import update_all_grades
 
 # ============================================================
 # 월별/주별 이벤트 계획표
@@ -251,6 +251,7 @@ class HistoricalDataGenerator:
         # 인메모리 추적 (주문 발생 시 업데이트)
         self.user_last_ordered: Dict[str, datetime] = {}  # user_id -> last order datetime
         self.product_order_counts: Dict[str, int] = {}    # product_id -> count
+        self.user_lookup: Dict[str, Dict] = {}             # user_id -> user dict (빠른 조회용)
 
         # 통계
         self.stats = defaultdict(int)
@@ -286,6 +287,7 @@ class HistoricalDataGenerator:
                 'created_at': row[9],
             }
             self.all_users.append(user)
+            self.user_lookup[user['user_id']] = user  # 빠른 조회용
             # product_order_counts 초기화
             self.product_order_counts[user['user_id']] = 0
 
@@ -468,6 +470,11 @@ class HistoricalDataGenerator:
         if prev is None or order_datetime > prev:
             self.user_last_ordered[user_id] = order_datetime
 
+        # 주문 발생 → DORMANT → ACTIVE 전환 (인메모리)
+        user_ref = self.user_lookup.get(user_id)
+        if user_ref and user_ref['status'] != 'ACTIVE':
+            user_ref['status'] = 'ACTIVE'
+
         # product order_count 증가
         self.product_order_counts[product_id] = \
             self.product_order_counts.get(product_id, 0) + 1
@@ -580,11 +587,11 @@ class HistoricalDataGenerator:
         """인메모리 추적 데이터를 DB에 반영 (last_ordered_at, order_count)"""
         print("\n  Flushing tracking data to DB...")
 
-        # 유저 last_ordered_at 갱신
+        # 유저 last_ordered_at 갱신 + 주문한 유저는 ACTIVE로 전환
         updated_users = 0
         for user_id, last_ordered in self.user_last_ordered.items():
             self.session.execute(
-                text("UPDATE users SET last_ordered_at = :dt WHERE user_id = :uid"),
+                text("UPDATE users SET last_ordered_at = :dt, status = 'ACTIVE' WHERE user_id = :uid"),
                 {"dt": last_ordered, "uid": user_id}
             )
             updated_users += 1
@@ -745,7 +752,7 @@ CONFLICTING_CONTAINERS = [
     "user_consumer_1",
     "user_consumer_2",
     "user_consumer_3",
-    "grade_updater",
+    "status_updater",
     "realtime_producer",
     "user_seeder",
     "cache_worker",

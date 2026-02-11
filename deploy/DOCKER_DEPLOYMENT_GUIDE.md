@@ -10,25 +10,31 @@
 ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
 │ PostgreSQL  │────▶│Cache-Worker │────▶│    Redis    │
 │  (원본 DB)  │     │(분리적재50초)│     │ (1000건)    │
-└─────────────┘     └─────────────┘     └──────┬──────┘
-                                               │
+└─────────────┘     └──────┬──────┘     └──────┬──────┘
+                           │ SADD               │
+                           ▼                    │
+                    ┌─────────────┐             │
+                    │Status Updater│             │
+                    │(로그인+등급  │             │
+                    │ +휴면,10분)  │             │
+                    └─────────────┘             │
       ┌────────────────────────────────────────┘
       ▼
 ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
 │  Producer   │────▶│   Kafka     │────▶│  Consumers  │
-│(성향기반선택)│     │ (3 brokers) │     │(9 instances)│
+│(성향기반선택)│     │ (3 brokers) │     │(9+1 DLQ)   │
 └─────────────┘     └─────────────┘     └──────┬──────┘
                                                │
 ┌─────────────┐                                ▼
-│Grade Updater│                         ┌─────────────┐
-│ (10분 배치) │                         │ PostgreSQL  │
+│   Spark     │                         ┌─────────────┐
+│ (실시간분석) │◀──────────────────────▶│ PostgreSQL  │
 └─────────────┘                         │   (저장)    │
                                         └─────────────┘
 ```
 
-## 서비스 구성 (21개 컨테이너)
+## 서비스 구성 (29개 컨테이너)
 
-### 인프라 (7개)
+### 인프라 (8개)
 - `postgres`: PostgreSQL 데이터베이스
 - `kafka1`, `kafka2`, `kafka3`: Kafka 클러스터 (3 브로커)
 - `kafka-ui`: Kafka 모니터링 UI
@@ -36,24 +42,34 @@
 - `grafana`: 데이터 시각화 대시보드
 - `adminer`: DB 관리 UI
 
+### 초기화 (3개, one-time)
+- `db-init`: DB 테이블 생성
+- `kafka-init`: Kafka 토픽 생성
+- `initial-seeder`: 초기 데이터 생성 (유저 1만 + 상품 2만)
 
 ### 캐시 및 배치 서비스 (3개)
-- `cache-worker`: Redis 캐시 갱신 (구매이력/미구매 분리 적재, 50초마다)
+- `cache-worker`: Redis 캐시 갱신 (분리 적재 50초) + 로그인 추적 (Redis Set SADD)
 - `redis-monitor`: Redis 실시간 모니터링
-- `grade-updater`: 고객 등급 배치 갱신 (10분 주기)
+- `status-updater`: 고객 상태 갱신 (로그인 반영 + 등급 + 휴면, 10분 주기)
 
-### 데이터 생성 (3개)
-- `initial-seeder`: 초기 데이터 생성 (one-time job)
+### 데이터 생성 (2개)
 - `producer`: 실시간 주문/상품 생성 (구매 성향 기반 선택)
-- `user-seeder`: 실시간 고객 생성
+- `user-seeder`: 실시간 고객 생성 (S커브 감쇄)
 
-### Consumer (9개)
+### Consumer (10개)
 - `user-consumer-1/2/3`: 유저 토픽 컨슈머 (3개)
 - `product-consumer-1/2/3`: 상품 토픽 컨슈머 (3개)
 - `order-consumer-1/2/3`: 주문 토픽 컨슈머 (3개)
+- `dlq-consumer`: DLQ 실패 메시지 재처리 (1개)
 
+### Spark Streaming (2개)
+- `spark-master`: Spark Master (Web UI 모니터링)
+- `spark-streaming`: 실시간 분석 Job (Kafka → PostgreSQL)
 
-**총 21개 컨테이너**
+### 기타 (1개)
+- `jupyter`: Jupyter Notebook (인터랙티브 분석)
+
+**총 29개 컨테이너**
 
 ### 개발 (1개, 선택적)
 - `python-dev`: 개발 컨테이너 (dev 프로파일)
@@ -89,6 +105,8 @@ docker-compose ps
 | Kafka UI | http://localhost:8080 | 카프카 모니터링 |
 | Grafana | http://localhost:3000 | admin / admin |
 | Adminer | http://localhost:8081 | DB 관리 |
+| Spark UI | http://localhost:8082 | Spark Master 모니터링 |
+| Jupyter | http://localhost:8888 | 인터랙티브 분석 |
 
 ```
 

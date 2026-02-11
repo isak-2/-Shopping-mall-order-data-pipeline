@@ -27,8 +27,6 @@ docker-compose.yml
 # 데이터 파일
 *.csv
 *.log
-benchmark_results.csv
-kafka_comparison_results.csv
 
 # 문서
 *.md

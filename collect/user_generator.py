@@ -46,15 +46,8 @@ class UserGenerator:
         # 가입일 생성 (최근 5년 이내)
         created_at = fake.date_time_between(start_date="-5y", end_date="now")
         
-        # 마지막 접속일 (가입일 이후 ~ 현재 사이)
-        # 20%의 확률로 '휴면 유저'(접속 안 함) 시뮬레이션
-        if random.random() < 0.2:
-             last_login_at = created_at # 가입하고 접속 안 함
-             status = "DORMANT" # 휴면
-        else:
-             last_login_at = fake.date_time_between(start_date=created_at, end_date="now")
-             status = "ACTIVE" # 활동
-
+        # 모든 신규 고객은 DORMANT에서 시작
+        # 주문 또는 캐시 적재(로그인) 시 ACTIVE로 전환됨
         return {
             "user_id": uid,
             "name": name,
@@ -66,8 +59,8 @@ class UserGenerator:
             "grade": grade,
             "email": email,
             "created_at": created_at.isoformat(),
-            "last_login_at": last_login_at.isoformat(),
-            "status": status,
+            "last_login_at": None,
+            "status": "DORMANT",
             "marketing_agree": random.choice(["true", "false"]),
             "last_ordered_at": None,
             "random_seed": random.random(),

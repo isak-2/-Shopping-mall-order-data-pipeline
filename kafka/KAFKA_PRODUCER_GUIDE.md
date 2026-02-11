@@ -149,6 +149,42 @@ KAFKA_CONFIG = {
 }
 ```
 
+### 콜백 & Circuit Breaker (kafka/producer/producer.py)
+
+`produce()`는 **비동기**로 메시지를 큐에 넣기만 하므로, 실제 전송 성공/실패는 **콜백 함수**에서 확인합니다.
+
+```
+produce() → 내부 큐에 추가 (즉시 리턴)
+   ↓
+poll()    → 브로커 응답을 확인하고 콜백 실행
+   ↓
+_delivery_callback(err, msg)
+   ├─ 성공: 실패 카운트 리셋
+   └─ 실패: 실패 카운트 증가 → 5회 연속 실패 시 Circuit Breaker OPEN
+```
+
+#### 콜백 함수
+```python
+def _delivery_callback(self, err, msg):
+    """메시지 전송 콜백 - Circuit Breaker 연동"""
+    if err:
+        self._consecutive_failures += 1
+        logger.error(f'Message delivery failed: {err}')
+
+        if self._consecutive_failures >= self._max_failures:
+            self._circuit_open = True
+            logger.error(f"Circuit breaker OPENED after {self._max_failures} delivery failures")
+    else:
+        self._consecutive_failures = 0
+        logger.debug(f'Delivered to {msg.topic()} [{msg.partition()}] @ {msg.offset()}')
+```
+
+#### 주의사항
+- `produce()` 성공 ≠ 메시지 전송 성공 (큐에 들어갔을 뿐)
+- `poll(0)`은 논블로킹 — 이전 메시지들의 콜백을 처리
+- `flush(timeout=10)` — 종료 전 대기 중인 메시지 모두 전송 (최대 10초)
+- `BufferError` — 큐가 가득 찼을 때 `poll(1)`로 1초 대기 후 재시도
+
 ### 환경변수
 
 ```bash

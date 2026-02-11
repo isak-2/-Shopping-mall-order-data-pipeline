@@ -76,13 +76,15 @@ class KafkaProducer:
                 callback=self._delivery_callback
             )
 
-            # 주기적으로 poll하여 콜백 처리
+            # 콜백 처리 (이전 메시지의 전송 결과 확인)
             self.producer.poll(0)
 
-            # 성공 시 실패 카운트 리셋
-            self._consecutive_failures = 0
-
             return True
+
+        except BufferError:
+            logger.warning("Producer queue full - waiting...")
+            self.producer.poll(1)
+            return False
 
         except Exception as e:
             self._consecutive_failures += 1
@@ -96,27 +98,39 @@ class KafkaProducer:
             raise KafkaPublishError(f"Message publish failed: {e}")
 
     def _delivery_callback(self, err, msg):
-        """메시지 전송 콜백 (confluent-kafka 형식)"""
+        """메시지 전송 콜백 (confluent-kafka 형식) - Circuit Breaker 연동"""
         if err:
+            self._consecutive_failures += 1
             logger.error(f'Message delivery failed: {err}')
+
+            if self._consecutive_failures >= self._max_failures:
+                self._circuit_open = True
+                logger.error(f"Kafka circuit breaker OPENED after {self._max_failures} delivery failures")
         else:
+            self._consecutive_failures = 0
             logger.debug(
                 f'Message delivered to {msg.topic()} '
                 f'[partition {msg.partition()}] at offset {msg.offset()}'
             )
 
-    def flush(self):
+    def flush(self, timeout=10):
         """대기 중인 모든 메시지 전송"""
         try:
-            self.producer.flush()
-            logger.info("Kafka producer flushed")
+            remaining = self.producer.flush(timeout=timeout)
+            if remaining > 0:
+                logger.warning(f"Flush timeout: {remaining} messages remaining")
+            else:
+                logger.info("Kafka producer flushed")
         except Exception as e:
             logger.error(f"Failed to flush Kafka producer: {e}")
 
     def close(self):
         """Producer 종료"""
         try:
-            self.producer.flush()
-            logger.info("Kafka Producer closed successfully")
+            remaining = self.producer.flush(timeout=10)
+            if remaining > 0:
+                logger.warning(f"Producer closed with {remaining} unsent messages")
+            else:
+                logger.info("Kafka Producer closed successfully")
         except Exception as e:
             logger.error(f"Failed to close Kafka producer: {e}")

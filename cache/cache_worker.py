@@ -162,6 +162,16 @@ class CacheWorker:
             'created_at': product.created_at.isoformat() if product.created_at else None,
         }
 
+    def _track_login(self, users: List[Dict[str, Any]]):
+        """캐시 적재된 유저를 Redis Set에 기록 (로그인 추적용)"""
+        try:
+            pipe = self.redis_client.client.pipeline()
+            for user in users:
+                pipe.sadd('login:tracked_users', user['user_id'])
+            pipe.execute()
+        except Exception as e:
+            logger.warning(f"로그인 추적 기록 실패 (무시): {e}")
+
     def refresh_cache(self):
         """캐시 갱신 (1회 실행)"""
         db = SessionLocal()
@@ -174,6 +184,10 @@ class CacheWorker:
             if users:
                 self.redis_client.set_users_cache(users)
                 self.stats['users_cached'] = len(users)
+
+                # 캐시 적재 = 로그인으로 간주 → Redis Set에 user_id 기록
+                # status_updater가 10분마다 꺼내서 DB에 last_login_at 반영
+                self._track_login(users)
 
             if products:
                 self.redis_client.set_products_cache(products)

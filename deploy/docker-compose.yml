@@ -319,17 +319,19 @@ services:
     command: python cache/cache_worker.py
     restart: always
 
-  # 고객 등급 갱신 배치 워커 (10분 주기)
-  grade-updater:
+  # 고객 상태 갱신 배치 워커 (로그인 반영 + 등급 + 휴면, 10분 주기)
+  status-updater:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    container_name: grade_updater
+    container_name: status_updater
     depends_on:
       db-init:
         condition: service_completed_successfully
       initial-seeder:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     environment:
       TZ: Asia/Seoul
       PGTZ: Asia/Seoul
@@ -339,7 +341,10 @@ services:
       POSTGRES_DB: sesac_db
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-    command: python -m apps.batch.grade_updater
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_ENABLED: "true"
+    command: python -m apps.batch.status_updater
     restart: always
 
   # Redis 실시간 모니터링
@@ -614,11 +619,11 @@ services:
     command: python kafka/consumers/order_consumer.py --id order_consumer_2
     restart: always
 
-  # ============================================  
-  # Spark Streaming (Local Mode - 단순화된 구조)
+  # ============================================
+  # Spark Streaming (실시간 분석)
   # ============================================
 
-  # Spark Master - Web UI 제공 및 모니터링용
+  # Spark Master (Web UI 모니터링용)
   spark-master:
     image: apache/spark:3.5.0
     container_name: spark_master
@@ -627,9 +632,9 @@ services:
       - kafka1
       - postgres
     ports:
-      - "8082:8080" # Spark Web UI
-      - "7077:7077" # Spark Master port
-      - "4040:4040" # Spark Application UI
+      - "8082:8080"
+      - "7077:7077"
+      - "4040:4040"
     volumes:
       - ..:/app
     environment:
@@ -644,7 +649,7 @@ services:
       retries: 10
       start_period: 30s
 
-  # Spark Streaming - Local 모드로 직접 실행 (별도 Worker 불필요)
+  # Spark Streaming Job (Local 모드)
   spark-streaming:
     image: apache/spark:3.5.0
     container_name: spark_streaming
@@ -660,14 +665,29 @@ services:
       TZ: Asia/Seoul
       PYTHONPATH: /app
       PYTHONUNBUFFERED: "1"
-    command: [ "bash", "-c", "echo '⏳ Kafka 준비 대기 (15초)...' && sleep 15 && echo '🚀 Spark Streaming 시작!' && /opt/spark/bin/spark-submit --master local[*] --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.postgresql:postgresql:42.6.0 --conf spark.driver.extraJavaOptions=-Duser.timezone=Asia/Seoul /app/apps/spark/streaming_analysis.py" ]
-    restart: on-failure
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: sesac_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      KAFKA_BOOTSTRAP_SERVERS: kafka1:29092,kafka2:29093,kafka3:29094
+    command: >
+      bash -c "
+        echo '⏳ Kafka 준비 대기 (15초)...' && sleep 15 &&
+        echo '🚀 Spark Streaming 시작!' &&
+        /opt/spark/bin/spark-submit
+          --master local[*]
+          --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.postgresql:postgresql:42.6.0
+          --conf spark.driver.extraJavaOptions=-Duser.timezone=Asia/Seoul
+          /app/apps/spark/streaming_analysis.py
+      "
+    restart: always
 
   # ============================================
   # Jupyter Notebook (Interactive Debugging)
   # ============================================
   jupyter:
-    image: jupyter/pyspark-notebook:latest
+    image: jupyter/base-notebook:latest
     container_name: jupyter_notebook
     user: root # 권한 문제 방지
     environment:
@@ -704,6 +724,31 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka1:29092,kafka2:29093,kafka3:29094
       KAFKA_ENABLED: "true"
     command: python kafka/consumers/order_consumer.py --id order_consumer_3
+    restart: always
+
+  # DLQ Consumer (실패 메시지 재처리)
+  dlq-consumer:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: dlq_consumer
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      TZ: Asia/Seoul
+      PGTZ: Asia/Seoul
+      DB_TYPE: local
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: sesac_db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      KAFKA_BOOTSTRAP_SERVERS: kafka1:29092,kafka2:29093,kafka3:29094
+      KAFKA_ENABLED: "false"
+    command: python kafka/consumers/dlq_consumer.py
     restart: always
 
   # ============================================

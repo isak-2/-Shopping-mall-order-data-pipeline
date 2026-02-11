@@ -12,6 +12,11 @@ KAFKA_TOPIC_USERS = os.getenv('KAFKA_TOPIC_USERS', 'users')
 KAFKA_TOPIC_PRODUCTS = os.getenv('KAFKA_TOPIC_PRODUCTS', 'products')
 KAFKA_TOPIC_ORDERS = os.getenv('KAFKA_TOPIC_ORDERS', 'orders')
 
+# DLQ (Dead Letter Queue) 토픽
+KAFKA_TOPIC_USERS_DLQ = f'{KAFKA_TOPIC_USERS}.dlq'
+KAFKA_TOPIC_PRODUCTS_DLQ = f'{KAFKA_TOPIC_PRODUCTS}.dlq'
+KAFKA_TOPIC_ORDERS_DLQ = f'{KAFKA_TOPIC_ORDERS}.dlq'
+
 # Kafka 활성화 플래그
 KAFKA_ENABLED = os.getenv('KAFKA_ENABLED', 'true').lower() == 'true'
 

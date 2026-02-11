@@ -280,12 +280,12 @@
                 "orientation": "auto",
                 "reduceOptions": {
                     "calcs": [
-                        "max"
+                        "lastNotNull"
                     ],
                     "fields": "",
                     "values": false
                 },
-                "textMode": "auto"
+                "textMode": "value_and_name"
             },
             "pluginVersion": "12.3.2",
             "targets": [
@@ -293,8 +293,9 @@
                     "editorMode": "code",
                     "format": "table",
                     "rawQuery": true,
-                    "rawSql": "SELECT MAX(total_count) as \"최다구매유저\" FROM realtime_user_stats;",
-                    "refId": "A"
+                    "rawSql": "SELECT COALESCE(MAX(cnt), 0) as \"최다구매유저\" FROM (SELECT COUNT(*) as cnt FROM orders GROUP BY user_id) sub;",
+                    "refId": "A",
+                    "queryCachingTTL": 0
                 }
             ],
             "title": "⚠️ 유저 최대 구매횟수",
@@ -649,7 +650,7 @@
                     "editorMode": "code",
                     "format": "table",
                     "rawQuery": true,
-                    "rawSql": "SELECT \n  user_id as \"유저ID\",\n  total_count as \"구매횟수\",\n  total_spent as \"총지출\",\n  ROUND(avg_ticket) as \"평균객단가\",\n  CASE \n    WHEN total_count > 100 THEN '🔴 봇 의심'\n    WHEN avg_ticket > 5000000 THEN '🟡 고액 구매자'\n    WHEN total_count > 50 THEN '🟡 헤비유저'\n    ELSE '✅ 일반'\n  END as \"상태\"\nFROM realtime_user_stats\nWHERE total_count > 10 OR avg_ticket > 1000000\nORDER BY total_count DESC\nLIMIT 30;",
+                    "rawSql": "SELECT \n  user_id as \"유저ID\",\n  COUNT(*) as \"구매횟수\",\n  SUM(total_amount) as \"총지출\",\n  ROUND(AVG(total_amount)) as \"평균객단가\",\n  CASE \n    WHEN COUNT(*) > 100 THEN '🔴 봇 의심'\n    WHEN AVG(total_amount) > 5000000 THEN '🟡 고액 구매자'\n    WHEN COUNT(*) > 50 THEN '🟡 헤비유저'\n    ELSE '✅ 일반'\n  END as \"상태\"\nFROM orders\nGROUP BY user_id\nHAVING COUNT(*) > 10 OR AVG(total_amount) > 1000000\nORDER BY COUNT(*) DESC\nLIMIT 30;",
                     "refId": "A"
                 }
             ],
@@ -707,7 +708,7 @@
                     "editorMode": "code",
                     "format": "table",
                     "rawQuery": true,
-                    "rawSql": "SELECT \n  order_id as \"주문ID\",\n  user_id as \"유저ID\",\n  total_amount as \"금액\",\n  quantity as \"수량\",\n  category as \"카테고리\",\n  payment_method as \"결제수단\",\n  created_at as \"시간\"\nFROM orders\nWHERE total_amount > 10000000\n  AND created_at >= NOW() - INTERVAL '24 hours'\nORDER BY total_amount DESC\nLIMIT 20;",
+                    "rawSql": "SELECT \n  order_id as \"주문ID\",\n  user_id as \"유저ID\",\n  total_amount as \"금액\",\n  quantity as \"수량\",\n  category as \"카테고리\",\n  payment_method as \"결제수단\",\n  created_at as \"시간\"\nFROM orders\nWHERE total_amount > 10000000\nORDER BY total_amount DESC\nLIMIT 20;",
                     "refId": "A"
                 }
             ],
@@ -795,7 +796,7 @@
                     "editorMode": "code",
                     "format": "table",
                     "rawQuery": true,
-                    "rawSql": "WITH category_stats AS (\n  SELECT \n    category,\n    SUM(total_revenue) as revenue,\n    SUM(total_orders) as orders\n  FROM realtime_category_stats\n  WHERE window_start >= NOW() - INTERVAL '1 hour'\n  GROUP BY category\n),\ntotal AS (\n  SELECT SUM(revenue) as total_revenue FROM category_stats\n)\nSELECT \n  c.category as \"카테고리\",\n  c.revenue as \"매출\",\n  c.orders as \"주문수\",\n  ROUND(c.revenue * 100.0 / NULLIF(t.total_revenue, 0), 1) as \"비율(%)\",\n  CASE \n    WHEN c.revenue * 100.0 / NULLIF(t.total_revenue, 0) > 50 THEN '🔴 독점 의심'\n    WHEN c.revenue * 100.0 / NULLIF(t.total_revenue, 0) > 30 THEN '🟡 집중'\n    ELSE '✅ 정상'\n  END as \"상태\"\nFROM category_stats c, total t\nORDER BY c.revenue DESC;",
+                    "rawSql": "WITH category_stats AS (\n  SELECT \n    category,\n    SUM(total_amount) as revenue,\n    COUNT(*) as orders\n  FROM orders\n  WHERE created_at >= NOW() - INTERVAL '1 hour'\n  GROUP BY category\n),\ntotal AS (\n  SELECT SUM(revenue) as total_revenue FROM category_stats\n)\nSELECT \n  c.category as \"카테고리\",\n  c.revenue as \"매출\",\n  c.orders as \"주문수\",\n  ROUND(c.revenue * 100.0 / NULLIF(t.total_revenue, 0), 1) as \"비율(%)\",\n  CASE \n    WHEN c.revenue * 100.0 / NULLIF(t.total_revenue, 0) > 50 THEN '🔴 독점 의심'\n    WHEN c.revenue * 100.0 / NULLIF(t.total_revenue, 0) > 30 THEN '🟡 집중'\n    ELSE '✅ 정상'\n  END as \"상태\"\nFROM category_stats c, total t\nORDER BY c.revenue DESC;",
                     "refId": "A"
                 }
             ],
@@ -870,7 +871,7 @@
                     "editorMode": "code",
                     "format": "table",
                     "rawQuery": true,
-                    "rawSql": "WITH payment_stats AS (\n  SELECT \n    payment_method,\n    SUM(revenue) as revenue,\n    SUM(count) as cnt\n  FROM realtime_payment_stats\n  WHERE window_start >= NOW() - INTERVAL '1 hour'\n  GROUP BY payment_method\n),\ntotal AS (\n  SELECT SUM(revenue) as total_revenue FROM payment_stats\n)\nSELECT \n  p.payment_method as \"결제수단\",\n  p.revenue as \"매출\",\n  p.cnt as \"건수\",\n  ROUND(p.revenue * 100.0 / NULLIF(t.total_revenue, 0), 1) as \"비율(%)\",\n  CASE \n    WHEN p.revenue * 100.0 / NULLIF(t.total_revenue, 0) > 50 THEN '🟡 집중'\n    ELSE '✅ 정상'\n  END as \"상태\"\nFROM payment_stats p, total t\nORDER BY p.revenue DESC;",
+                    "rawSql": "WITH payment_stats AS (\n  SELECT \n    payment_method,\n    SUM(total_amount) as revenue,\n    COUNT(*) as cnt\n  FROM orders\n  WHERE created_at >= NOW() - INTERVAL '1 hour'\n  GROUP BY payment_method\n),\ntotal AS (\n  SELECT SUM(revenue) as total_revenue FROM payment_stats\n)\nSELECT \n  p.payment_method as \"결제수단\",\n  p.revenue as \"매출\",\n  p.cnt as \"건수\",\n  ROUND(p.revenue * 100.0 / NULLIF(t.total_revenue, 0), 1) as \"비율(%)\",\n  CASE \n    WHEN p.revenue * 100.0 / NULLIF(t.total_revenue, 0) > 50 THEN '🟡 집중'\n    ELSE '✅ 정상'\n  END as \"상태\"\nFROM payment_stats p, total t\nORDER BY p.revenue DESC;",
                     "refId": "A"
                 }
             ],
@@ -987,7 +988,7 @@
             "type": "table"
         }
     ],
-    "refresh": "5s",
+    "refresh": "30s",
     "schemaVersion": 39,
     "tags": [
         "anomaly",

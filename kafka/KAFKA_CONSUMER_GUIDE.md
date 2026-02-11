@@ -33,6 +33,7 @@
 - ✅ 메시지 역직렬화 (JSON → dict)
 - ✅ 중복 체크 후 PostgreSQL 저장
 - ✅ 오프셋 수동 커밋 (At-least-once 보장)
+- ✅ 실패 시 재시도 (최대 3회) + DLQ 전송
 
 ## 컨슈머 구성
 
@@ -411,6 +412,76 @@ docker exec local_postgres psql -U postgres -d sesac_db -c "SELECT count(*) FROM
 
 3. **Consumer 스케일 업** (docker-compose.yml에서 인스턴스 추가)
 
+## DLQ (Dead Letter Queue)
+
+메시지 처리에 실패하면 재시도 후 DLQ 토픽으로 전송하여 메시지 유실을 방지합니다.
+
+### 처리 흐름
+
+```
+메시지 수신
+   ↓
+핸들러 실행 (1차 시도)
+   ├─ 성공 → 오프셋 커밋 ✅
+   └─ 실패 → 0.5초 대기 후 재시도 (2차)
+              ├─ 성공 → 오프셋 커밋 ✅
+              └─ 실패 → 1.0초 대기 후 재시도 (3차)
+                         ├─ 성공 → 오프셋 커밋 ✅
+                         └─ 실패 → DLQ 토픽 전송 → 오프셋 커밋 ⚠️
+```
+
+### DLQ 토픽 구성
+
+| 원본 토픽 | DLQ 토픽 | 보관 기간 | 파티션 |
+|-----------|----------|----------|--------|
+| users | users.dlq | 30일 | 1개 |
+| products | products.dlq | 30일 | 1개 |
+| orders | orders.dlq | 30일 | 1개 |
+
+### DLQ 메시지 포맷
+
+```json
+{
+  "original_topic": "orders",
+  "original_partition": 1,
+  "original_offset": 12345,
+  "original_key": "u_12345",
+  "original_value": "{\"event_type\": \"order_created\", ...}",
+  "error": "IntegrityError: duplicate key...",
+  "error_type": "IntegrityError",
+  "retry_count": 3,
+  "consumer_id": "order_consumer_1",
+  "timestamp": "2026-02-10T14:30:00"
+}
+```
+
+### DLQ 토픽 생성
+
+```bash
+# setup_topics.py가 DLQ 토픽도 자동 생성
+python kafka/admin/setup_topics.py
+```
+
+### DLQ 메시지 확인 (Kafka UI)
+
+```
+http://localhost:8080 → Topics → users.dlq / products.dlq / orders.dlq
+```
+
+### 컨슈머별 DLQ 설정
+
+```python
+# 각 컨슈머가 KafkaConsumerBase에 DLQ 토픽과 재시도 횟수를 전달
+self.consumer = KafkaConsumerBase(
+    group_id="orders_group",
+    topics=[KAFKA_TOPIC_ORDERS],
+    message_handler=handle_order_message,
+    consumer_id=self.consumer_id,
+    dlq_topic=KAFKA_TOPIC_ORDERS_DLQ,  # DLQ 토픽 지정
+    max_retries=3,                      # 최대 3회 재시도
+)
+```
+
 ## 성능 최적화
 
 ### 배치 처리
@@ -490,4 +561,4 @@ python apps/seeders/realtime_generator.py
 
 - **[KAFKA_PRODUCER_GUIDE.md](KAFKA_PRODUCER_GUIDE.md)** - Producer 가이드 (Redis 캐시 모드)
 - **[KAFKA_SETUP_GUIDE.md](KAFKA_SETUP_GUIDE.md)** - Kafka 클러스터 설정
-- **[DOCKER_DEPLOYMENT_GUIDE.md](DOCKER_DEPLOYMENT_GUIDE.md)** - Docker 배포
+- **[DOCKER_DEPLOYMENT_GUIDE.md](../deploy/DOCKER_DEPLOYMENT_GUIDE.md)** - Docker 배포

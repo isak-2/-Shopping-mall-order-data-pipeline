@@ -15,7 +15,11 @@ if project_root not in sys.path:
     sys.path.append(project_root)
 
 from confluent_kafka.admin import AdminClient, NewTopic
-from kafka.config import KAFKA_BOOTSTRAP_SERVERS, KAFKA_TOPIC_USERS, KAFKA_TOPIC_PRODUCTS, KAFKA_TOPIC_ORDERS
+from kafka.config import (
+    KAFKA_BOOTSTRAP_SERVERS,
+    KAFKA_TOPIC_USERS, KAFKA_TOPIC_PRODUCTS, KAFKA_TOPIC_ORDERS,
+    KAFKA_TOPIC_USERS_DLQ, KAFKA_TOPIC_PRODUCTS_DLQ, KAFKA_TOPIC_ORDERS_DLQ,
+)
 import time
 
 
@@ -66,7 +70,38 @@ def create_topics():
                 'retention.ms': '2592000000',  # 30일 보관 (주문은 더 오래)
                 'compression.type': 'lz4'
             }
-        )
+        ),
+        # DLQ 토픽 (파티션 1개, 장기 보관)
+        NewTopic(
+            topic=KAFKA_TOPIC_USERS_DLQ,
+            num_partitions=1,
+            replication_factor=3,
+            config={
+                'min.insync.replicas': '2',
+                'retention.ms': '2592000000',  # 30일 보관
+                'compression.type': 'lz4'
+            }
+        ),
+        NewTopic(
+            topic=KAFKA_TOPIC_PRODUCTS_DLQ,
+            num_partitions=1,
+            replication_factor=3,
+            config={
+                'min.insync.replicas': '2',
+                'retention.ms': '2592000000',
+                'compression.type': 'lz4'
+            }
+        ),
+        NewTopic(
+            topic=KAFKA_TOPIC_ORDERS_DLQ,
+            num_partitions=1,
+            replication_factor=3,
+            config={
+                'min.insync.replicas': '2',
+                'retention.ms': '2592000000',
+                'compression.type': 'lz4'
+            }
+        ),
     ]
 
     print("📋 생성할 토픽 목록:")
@@ -156,7 +191,10 @@ def delete_all_topics():
 
     # 기존 토픽 목록
     metadata = admin_client.list_topics(timeout=10)
-    topics_to_delete = [KAFKA_TOPIC_USERS, KAFKA_TOPIC_PRODUCTS, KAFKA_TOPIC_ORDERS]
+    topics_to_delete = [
+        KAFKA_TOPIC_USERS, KAFKA_TOPIC_PRODUCTS, KAFKA_TOPIC_ORDERS,
+        KAFKA_TOPIC_USERS_DLQ, KAFKA_TOPIC_PRODUCTS_DLQ, KAFKA_TOPIC_ORDERS_DLQ,
+    ]
     existing_topics = [topic for topic in topics_to_delete if topic in metadata.topics.keys()]
 
     if not existing_topics:

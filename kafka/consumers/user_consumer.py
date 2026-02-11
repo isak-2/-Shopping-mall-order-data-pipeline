@@ -11,7 +11,7 @@ if project_root not in sys.path:
 
 import logging
 from kafka.consumer import KafkaConsumerBase
-from kafka.config import KAFKA_TOPIC_USERS
+from kafka.config import KAFKA_TOPIC_USERS, KAFKA_TOPIC_USERS_DLQ
 from database import crud, database
 
 logger = logging.getLogger(__name__)
@@ -65,12 +65,14 @@ class UserConsumer:
                 self.db.rollback()
                 raise
 
-        # 카프카 컨슈머 생성
+        # 카프카 컨슈머 생성 (DLQ 지원)
         self.consumer = KafkaConsumerBase(
             group_id="users_group",
             topics=[KAFKA_TOPIC_USERS],
             message_handler=handle_user_message,
-            consumer_id=self.consumer_id
+            consumer_id=self.consumer_id,
+            dlq_topic=KAFKA_TOPIC_USERS_DLQ,
+            max_retries=3,
         )
 
     def start(self):

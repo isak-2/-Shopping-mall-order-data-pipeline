@@ -88,7 +88,7 @@ pip install sqlalchemy psycopg2-binary python-dotenv
 | address_district | VARCHAR(100) | 주소 (구 단위, 인덱스) |
 | email | VARCHAR(100) | 이메일 |
 | grade | VARCHAR(20) | 멤버십 등급 (기본: BRONZE, 배치 갱신) |
-| status | VARCHAR(20) | 활동/휴면 상태 (ACTIVE/DORMANT) |
+| status | VARCHAR(20) | 활동/휴면 상태 (기본: DORMANT, 주문/로그인 시 ACTIVE) |
 | last_login_at | TIMESTAMP | 마지막 로그인 일시 |
 | marketing_agree | VARCHAR(5) | 마케팅 동의 여부 ("true"/"false") |
 | created_at | TIMESTAMP | 가입일 |
@@ -173,7 +173,26 @@ pip install sqlalchemy psycopg2-binary python-dotenv
 | 조회 속도 | 10-100ms | 0.1-1ms |
 | 개선율 | - | 98% 감소, 100배 향상 |
 
-## 5. 고객 등급 시스템
+## 5. 고객 상태 시스템 (등급 + 휴면)
+
+### 고객 라이프사이클
+
+모든 고객은 **DORMANT(휴면)** 상태에서 시작하여 활동에 따라 상태가 전환됩니다:
+
+```
+[신규 가입] → DORMANT → (주문/로그인) → ACTIVE → (6개월 비활동) → DORMANT
+```
+
+| 전환 | 조건 | 처리 위치 |
+|------|------|----------|
+| DORMANT → ACTIVE | 주문 발생 | `order_consumer.py` (즉시) |
+| DORMANT → ACTIVE | 캐시 적재 (로그인) | `status_updater.py` (10분 배치) |
+| ACTIVE → DORMANT | 6개월간 로그인+주문 없음 | `status_updater.py` (10분 배치) |
+
+### 로그인 추적 (Redis Set)
+
+- `cache_worker`가 50초마다 캐시 적재 시 `SADD login:tracked_users` 기록
+- `status_updater`가 10분마다 Redis Set을 읽어 `last_login_at` 갱신 + ACTIVE 전환
 
 ### 등급 기준 (6개월 누적)
 | 등급 | 누적 금액 | 주문 횟수 |
@@ -184,7 +203,8 @@ pip install sqlalchemy psycopg2-binary python-dotenv
 | BRONZE | 기본 (조건 미달) | - |
 
 ### 갱신 주기
-- **실시간 시스템**: 10분마다 배치 갱신 (`apps/batch/grade_updater.py`)
+- **실시간 시스템**: 10분마다 배치 갱신 (`apps/batch/status_updater.py`)
+  - 로그인 추적 반영 → 등급 갱신 → 휴면 상태 전환 (3단계)
 - **1년치 스크립트**: 7일마다 갱신
 - **느슨한 강등**: 한 번에 1단계씩만 (VIP→GOLD→SILVER→BRONZE)
 

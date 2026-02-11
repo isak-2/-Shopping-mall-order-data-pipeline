@@ -53,7 +53,7 @@ class User(Base):
     grade = Column(String(20), nullable=False, default="BRONZE", comment="멤버십 등급")
 
     # 유저 활동 분석용
-    status = Column(String(20), default="ACTIVE", comment="활동/휴면 상태")
+    status = Column(String(20), default="DORMANT", comment="활동/휴면 상태")
     last_login_at = Column(DateTime, nullable=True, comment="마지막 로그인 일시")
     marketing_agree = Column(String(5), default="false", comment="마케팅 동의 여부")
 
